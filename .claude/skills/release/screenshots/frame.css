@@ -1,0 +1,21 @@
+@font-face { font-family: 'JetBrains Mono'; src: FONT400; font-weight: 400; }
+@font-face { font-family: 'JetBrains Mono'; src: FONT600; font-weight: 600; }
+html, body { margin: 0; background: transparent; }
+.desk { position: relative; overflow: hidden; border-radius: 22px; background: radial-gradient(ellipse 60% 55% at 12% 18%, #4f7fd6 0, transparent 70%), radial-gradient(ellipse 50% 50% at 88% 12%, #9a5bd8 0, transparent 70%), radial-gradient(ellipse 55% 50% at 78% 92%, #e0826a 0, transparent 70%), radial-gradient(ellipse 50% 45% at 8% 96%, #1f9e8f 0, transparent 70%), linear-gradient(160deg, #1d2a5c, #2b1d4d 55%, #3d2140); }
+.cellbox { position: absolute; }
+.win { position: absolute; border-radius: 16px; overflow: hidden; -webkit-backdrop-filter: blur(60px) saturate(1.7); backdrop-filter: blur(60px) saturate(1.7); box-shadow: 0 0 0 0.5px rgba(0,0,0,.5), 0 30px 70px rgba(0,0,0,.42), 0 10px 24px rgba(0,0,0,.24); }
+.cellbox .win { position: relative; }
+.win::after { content: ''; position: absolute; inset: 0; border-radius: 16px; box-shadow: inset 0 0.5px 0 rgba(255,255,255,.22), inset 0 0 0 0.5px rgba(255,255,255,.1); pointer-events: none; }
+.win iframe { display: block; width: 100%; height: 100%; border: 0; }
+.lights { position: absolute; left: 18px; top: 17px; display: flex; gap: 8px; z-index: 2; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.22); }
+.lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.label { margin-top: 14px; text-align: center; color: rgba(255,255,255,.88); font: 500 15px -apple-system, sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,.35); }
+.term { background: rgba(15,16,19,.96); font: 12px/1.6 'JetBrains Mono', Menlo, monospace; color: #c9ced8; }
+.term .bar { height: 46px; display: flex; align-items: center; justify-content: center; color: #8a919e; font: 500 13px -apple-system, sans-serif; background: #17191e; border-bottom: 1px solid #23262d; padding-right: 220px; }
+.term .body { padding: 16px 18px; white-space: pre; }
+.dim { color: #6b7385; } .ok { color: #7cc58f; } .b { font-weight: 600; color: #e6e8ec; } .user { color: #e6e8ec; } .or { color: #d97757; }
+.gap { height: 10px; }
+.prompt { position: absolute; left: 18px; right: 18px; bottom: 34px; border: 1px solid #3a3f4b; border-radius: 6px; padding: 6px 10px; }
+.hint { position: absolute; left: 20px; bottom: 10px; font-size: 11px; }
+.cur { display: inline-block; width: 7px; height: 14px; background: #c9ced8; vertical-align: -2px; }
