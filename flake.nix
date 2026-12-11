@@ -1,5 +1,5 @@
 {
-  description = "Colab Notebook, Jupyter notebooks on Colab runtimes";
+  description = "Colab Notebook, Jupyter notebooks in a native Mac app";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
