@@ -6,16 +6,23 @@
   outputs =
     { self, nixpkgs }:
     let
-      system = "aarch64-darwin";
+      darwin = "aarch64-darwin";
+      linux = "x86_64-linux";
     in
     {
       overlays.default = final: prev: {
         colab-notebook = final.callPackage ./nix/package.nix { };
+        colab-server = final.callPackage ./nix/server.nix { };
       };
 
-      packages.${system} = {
-        colab-notebook = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { };
-        default = self.packages.${system}.colab-notebook;
+      packages.${darwin} = {
+        colab-notebook = nixpkgs.legacyPackages.${darwin}.callPackage ./nix/package.nix { };
+        default = self.packages.${darwin}.colab-notebook;
+      };
+
+      packages.${linux} = {
+        colab-server = nixpkgs.legacyPackages.${linux}.callPackage ./nix/server.nix { };
+        default = self.packages.${linux}.colab-server;
       };
     };
 }
