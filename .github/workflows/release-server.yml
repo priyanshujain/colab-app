@@ -1,0 +1,57 @@
+name: release-server
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach to, such as v0.1.11
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      hash: ${{ steps.pack.outputs.hash }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: crates/server/libtailscale/go.mod
+          cache-dependency-path: crates/server/libtailscale/go.sum
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p colab-server
+      - id: pack
+        run: |
+          version=${TAG#v}
+          file=colab-server-$version-x86_64-linux
+          cp target/release/colab-server "$file"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "hash=sha256-$(openssl dgst -sha256 -binary "$file" | base64)" >> "$GITHUB_OUTPUT"
+          gh release upload "$TAG" "$file" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+  pin:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: |
+          jq -n --arg v "${{ needs.build.outputs.version }}" --arg h "${{ needs.build.outputs.hash }}" '{version: $v, hash: $h}' > nix/server.json
+          git config user.name "Priyanshu Jain"
+          git config user.email "ipriyanshujain@gmail.com"
+          git add nix/server.json
+          git diff --cached --quiet || git commit -m "point the nix server at v${{ needs.build.outputs.version }}"
+          git pull --rebase origin main
+          git push origin main
