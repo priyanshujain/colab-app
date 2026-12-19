@@ -13,6 +13,7 @@
       overlays.default = final: prev: {
         colab-notebook = final.callPackage ./nix/package.nix { };
         colab-server = final.callPackage ./nix/server.nix { };
+        colab-server-source = final.callPackage ./nix/server-source.nix { };
       };
 
       packages.${darwin} = {
@@ -22,6 +23,7 @@
 
       packages.${linux} = {
         colab-server = nixpkgs.legacyPackages.${linux}.callPackage ./nix/server.nix { };
+        colab-server-source = nixpkgs.legacyPackages.${linux}.callPackage ./nix/server-source.nix { };
         default = self.packages.${linux}.colab-server;
       };
     };
