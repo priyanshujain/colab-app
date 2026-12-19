@@ -1,41 +1,31 @@
 {
   lib,
-  rustPlatform,
-  buildGoModule,
-  go,
-  cmake,
+  stdenv,
+  fetchurl,
+  autoPatchelfHook,
 }:
 
 let
-  libtailscaleModules =
-    (buildGoModule {
-      pname = "libtailscale";
-      version = "0";
-      src = ../crates/server/libtailscale;
-      vendorHash = "sha256-c/Feb6ftVUd4f1ydKfG2PWoGWBZWO4CtK/+AoIfCMEI=";
-    }).goModules;
+  release = lib.importJSON ./server.json;
 in
-rustPlatform.buildRustPackage {
+stdenv.mkDerivation {
   pname = "colab-server";
-  version = (lib.importTOML ../Cargo.toml).workspace.package.version;
+  inherit (release) version;
 
-  src = lib.cleanSource ../.;
-  cargoLock.lockFile = ../Cargo.lock;
+  src = fetchurl {
+    url = "https://github.com/priyanshujain/colab-app/releases/download/v${release.version}/colab-server-${release.version}-x86_64-linux";
+    inherit (release) hash;
+  };
 
-  cargoBuildFlags = [ "-p" "colab-server" ];
-  doCheck = false;
+  dontUnpack = true;
 
-  nativeBuildInputs = [
-    go
-    cmake
-  ];
-  dontUseCmakeConfigure = true;
+  nativeBuildInputs = [ autoPatchelfHook ];
+  buildInputs = [ stdenv.cc.cc.lib ];
 
-  preBuild = ''
-    cp -r ${libtailscaleModules} crates/server/libtailscale/vendor
-    chmod -R u+w crates/server/libtailscale/vendor
-    unset AWS_LC_SYS_USE_SYSTEM
-    export GOEXPERIMENT=nojsonv2 GOFLAGS=-mod=vendor GOPROXY=off GOCACHE=$TMPDIR/go-cache
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 $src $out/bin/colab-server
+    runHook postInstall
   '';
 
   meta = {
@@ -43,6 +33,7 @@ rustPlatform.buildRustPackage {
     homepage = "https://github.com/priyanshujain/colab-app";
     license = lib.licenses.asl20;
     mainProgram = "colab-server";
-    platforms = lib.platforms.linux;
+    sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+    platforms = [ "x86_64-linux" ];
   };
 }
