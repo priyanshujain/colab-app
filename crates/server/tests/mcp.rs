@@ -5,6 +5,7 @@ use rmcp::transport::{StreamableHttpClientTransport, streamable_http_client::Str
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 type Events = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -107,8 +108,47 @@ async fn claude_drives_an_open_notebook_over_mcp_and_the_app_follows() {
     assert!(std::fs::read_to_string(&path).unwrap().contains("data = [3, 1, 2]"));
 }
 
+async fn bridged(url: String, start: impl Fn() -> std::io::Result<()> + Send + Sync + 'static) -> tokio::io::DuplexStream {
+    let (client_side, bridge_side) = tokio::io::duplex(1 << 16);
+    let (bridge_in, bridge_out) = tokio::io::split(bridge_side);
+    tokio::spawn(async move { colab_server::bridge::bridge(&url, start, bridge_in, bridge_out).await });
+    client_side
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn the_stdio_bridge_starts_the_server_when_it_is_down_and_reconnects_after_it_dies() {
+async fn a_client_that_only_looks_around_starts_nothing_and_contacts_no_server() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/mcp", server.local_addr().unwrap());
+    let starts = Arc::new(Mutex::new(0));
+    let count = starts.clone();
+    let (reading, mut writing) = tokio::io::split(bridged(url, move || { *count.lock().unwrap() += 1; Ok(()) }).await);
+    let mut replies = BufReader::new(reading).lines();
+
+    for message in [
+        json!({"jsonrpc": "2.0", "id": "discover", "method": "server/discover", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}),
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {"roots": {}}, "clientInfo": {"name": "claude-code", "version": "2.1.0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    ] {
+        writing.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+    let mut next = async || serde_json::from_str::<Value>(&tokio::time::timeout(Duration::from_secs(5), replies.next_line()).await.unwrap().unwrap().unwrap()).unwrap();
+
+    assert_eq!(next().await["error"]["code"], -32601);
+    let initialized = next().await;
+    assert_eq!((&initialized["id"], &initialized["result"]["protocolVersion"]), (&json!(0), &json!("2025-06-18")));
+    assert!(initialized["result"]["capabilities"]["tools"].is_object() && initialized["result"]["serverInfo"]["name"].is_string(), "{initialized}");
+    assert_eq!(next().await, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    assert!(next().await["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "run_cell"));
+    assert_eq!(*starts.lock().unwrap(), 0);
+    assert_eq!(server.accept().map(drop).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the bridge contacted the server");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_stdio_bridge_starts_the_server_on_the_first_call_and_reconnects_after_it_dies() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let url = format!("http://127.0.0.1:{port}/mcp");
     let server = Arc::new(Mutex::new(None::<tokio::task::JoinHandle<anyhow::Result<()>>>));
@@ -121,23 +161,23 @@ async fn the_stdio_bridge_starts_the_server_when_it_is_down_and_reconnects_after
         *running.lock().unwrap() = Some(tokio::spawn(colab_server::mcp::serve(core, port)));
         Ok(())
     };
-    let connect = async |start: Box<dyn Fn() -> std::io::Result<()> + Send + Sync>| {
-        let (client_side, bridge_side) = tokio::io::duplex(1 << 16);
-        let (bridge_in, bridge_out) = tokio::io::split(bridge_side);
-        let url = url.clone();
-        tokio::spawn(async move { colab_server::bridge::bridge(&url, start, bridge_in, bridge_out).await });
-        ClientConfig::default().serve(tokio::io::split(client_side)).await
-    };
+    let list = CallToolRequestParams::new("list_notebooks");
 
-    let refused = connect(Box::new(|| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no colab-server binary")))).await.err().map(|e| e.to_string()).unwrap_or_default();
+    let refusing = bridged(url.clone(), || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no colab-server binary"))).await;
+    let refusing = ClientConfig::default().serve(tokio::io::split(refusing)).await.unwrap();
+    let refused = refusing.call_tool(list.clone()).await.unwrap_err().to_string();
     assert!(refused.contains(colab_server::bridge::NOT_RUNNING) && refused.contains("no colab-server binary"), "{refused}");
 
-    let client = connect(Box::new(start)).await.unwrap();
-    assert_eq!(*starts.lock().unwrap(), 1);
-    let tools: Vec<String> = client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.to_string()).collect();
-    assert!(["open_notebook", "run_cell", "release_kernel"].iter().all(|t| tools.iter().any(|n| n == t)), "{tools:?}");
-    let list = CallToolRequestParams::new("list_notebooks");
+    let client = ClientConfig::default().serve(tokio::io::split(bridged(url.clone(), start).await)).await.unwrap();
+    let offered = client.list_all_tools().await.unwrap();
+    assert_eq!(*starts.lock().unwrap(), 0);
     assert_eq!(client.call_tool(list.clone()).await.unwrap().is_error, Some(false));
+    assert_eq!(*starts.lock().unwrap(), 1);
+
+    let direct = ClientConfig::default().serve(StreamableHttpClientTransport::from_config(StreamableHttpClientTransportConfig::with_uri(url.clone()))).await.unwrap();
+    assert_eq!(serde_json::to_value(client.peer_info()).unwrap(), serde_json::to_value(direct.peer_info()).unwrap());
+    assert_eq!(offered, direct.list_all_tools().await.unwrap());
+    assert_eq!(client.list_all_tools().await.unwrap(), offered);
     assert_eq!(*starts.lock().unwrap(), 1, "the bridge started a second server while the first was up");
 
     let dead = server.lock().unwrap().take().unwrap();

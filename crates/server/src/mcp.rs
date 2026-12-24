@@ -2,7 +2,7 @@ use crate::engine::Core;
 use crate::ipc::{CellEdit, KernelChoice, Variant};
 use nb::{Cell, CellType, Output};
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
-use rmcp::model::{ServerCapabilities, ServerConfig};
+use rmcp::model::{InitializeRequestParams, InitializeResult, ServerCapabilities, ServerConfig, Tool};
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -220,8 +220,24 @@ impl Server {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
+        Offer.get_info()
+    }
+}
+
+struct Offer;
+
+impl ServerHandler for Offer {
+    fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
+}
+
+pub fn initialize(request: &InitializeRequestParams) -> Result<InitializeResult, rmcp::ErrorData> {
+    Offer.negotiate_initialize(request)
+}
+
+pub fn tools() -> Vec<Tool> {
+    Server::tool_router().list_all()
 }
 
 fn render(index: usize, c: &Cell) -> String {
