@@ -10,6 +10,8 @@
       linux = "x86_64-linux";
     in
     {
+      homeModules.default = import ./nix/home-module.nix self;
+
       overlays.default = final: prev: {
         colab-notebook = final.callPackage ./nix/package.nix { };
         colab-notebook-source = final.callPackage ./nix/app-source.nix { };
