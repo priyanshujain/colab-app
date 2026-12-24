@@ -1,6 +1,7 @@
 use rmcp::model::InitializeRequestParams;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
@@ -14,7 +15,8 @@ struct Upstream {
     session: Mutex<Option<String>>,
     initialize: Mutex<Option<String>>,
     start: Box<dyn Fn() -> std::io::Result<()> + Send + Sync>,
-    starting: Mutex<()>,
+    starting: Mutex<String>,
+    failed_starts: AtomicUsize,
 }
 
 enum Failure {
@@ -79,20 +81,34 @@ impl Upstream {
     }
 
     async fn send(&self, line: &str) -> Result<Vec<String>, Failure> {
-        let attempt = async || self.forward(line).await;
-        let result = attempt().await;
+        let stale = self.session.lock().await.clone();
+        let failed_before = self.failed_starts.load(Ordering::SeqCst);
+        let result = self.forward(line).await;
         if !matches!(result, Err(Failure::Down)) {
             return result;
         }
-        let _starting = self.starting.lock().await;
-        let result = attempt().await;
+        let mut failure = self.starting.lock().await;
+        if self.failed_starts.load(Ordering::SeqCst) != failed_before {
+            return Err(Failure::Other(failure.clone()));
+        }
+        if let Err(e) = self.start_and_connect(stale).await {
+            *failure = e.to_string();
+            self.failed_starts.fetch_add(1, Ordering::SeqCst);
+            return Err(e);
+        }
+        drop(failure);
+        self.forward(line).await
+    }
+
+    async fn start_and_connect(&self, stale: Option<String>) -> Result<(), Failure> {
+        let result = self.connect(stale.clone()).await;
         if !matches!(result, Err(Failure::Down)) {
             return result;
         }
         (self.start)().map_err(|e| Failure::Other(format!("{NOT_RUNNING} Starting it failed: {e}")))?;
         for _ in 0..150 {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let result = attempt().await;
+            let result = self.connect(stale.clone()).await;
             if !matches!(result, Err(Failure::Down)) {
                 return result;
             }
@@ -101,10 +117,13 @@ impl Upstream {
     }
 }
 
-fn initialized(params: &Value) -> Result<Value, (i32, String)> {
-    let request: InitializeRequestParams = serde_json::from_value(params.clone()).map_err(|e| (-32602, format!("invalid initialize params: {e}")))?;
-    let result = crate::mcp::initialize(&request).map_err(|e| (e.code.0, e.message.into_owned()))?;
-    serde_json::to_value(result).map_err(|e| (-32603, e.to_string()))
+impl std::fmt::Display for Failure {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Failure::Down | Failure::SessionGone => out.write_str(NOT_RUNNING),
+            Failure::Other(e) => out.write_str(e),
+        }
+    }
 }
 
 fn events(text: &str) -> Vec<String> {
@@ -114,9 +133,15 @@ fn events(text: &str) -> Vec<String> {
     }).collect()
 }
 
+fn initialized(params: &Value) -> Result<Value, (i32, String)> {
+    let request: InitializeRequestParams = serde_json::from_value(params.clone()).map_err(|e| (-32602, format!("invalid initialize params: {e}")))?;
+    let result = crate::mcp::initialize(&request).map_err(|e| (e.code.0, e.message.into_owned()))?;
+    serde_json::to_value(result).map_err(|e| (-32603, e.to_string()))
+}
+
 pub async fn bridge(url: &str, start: impl Fn() -> std::io::Result<()> + Send + Sync + 'static, input: impl AsyncRead + Unpin, output: impl AsyncWrite + Unpin + Send + 'static) -> anyhow::Result<()> {
     let client = reqwest::Client::builder().pool_max_idle_per_host(0).build()?;
-    let upstream = Arc::new(Upstream { client, url: url.into(), session: Mutex::new(None), initialize: Mutex::new(None), start: Box::new(start), starting: Mutex::new(()) });
+    let upstream = Arc::new(Upstream { client, url: url.into(), session: Mutex::new(None), initialize: Mutex::new(None), start: Box::new(start), starting: Mutex::default(), failed_starts: AtomicUsize::new(0) });
     let output = Arc::new(Mutex::new(output));
     let mut lines = BufReader::new(input).lines();
     let mut tasks = tokio::task::JoinSet::new();
@@ -153,8 +178,7 @@ pub async fn bridge(url: &str, start: impl Fn() -> std::io::Result<()> + Send + 
                 (_, Ok(replies)) => replies,
                 (None, Err(_)) => vec![],
                 (Some(id), Err(failure)) => {
-                    let text = match failure { Failure::Down | Failure::SessionGone => NOT_RUNNING.to_string(), Failure::Other(e) => e };
-                    vec![json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": text}}).to_string()]
+                    vec![json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": failure.to_string()}}).to_string()]
                 }
             };
             let mut out = output.lock().await;

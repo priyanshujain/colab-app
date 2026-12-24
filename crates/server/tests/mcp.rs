@@ -187,6 +187,68 @@ async fn the_stdio_bridge_starts_the_server_on_the_first_call_and_reconnects_aft
     assert_eq!(*starts.lock().unwrap(), 2);
 }
 
+async fn two_first_calls(url: String, start: impl Fn() -> std::io::Result<()> + Send + Sync + 'static) -> impl AsyncFnMut() -> Value {
+    let (reading, mut writing) = tokio::io::split(bridged(url, start).await);
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "2.1.0"}}}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run_cell"}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_notebooks"}}),
+    ] {
+        writing.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+    let mut replies = BufReader::new(reading).lines();
+    let mut next = async move || {
+        let _open = &writing;
+        serde_json::from_str::<Value>(&tokio::time::timeout(Duration::from_secs(10), replies.next_line()).await.expect("no reply").unwrap().unwrap()).unwrap()
+    };
+    assert_eq!(next().await["id"], 0);
+    next
+}
+
+async fn slow_cell_server(axum::Json(message): axum::Json<Value>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if message["id"].is_null() {
+        return axum::http::StatusCode::ACCEPTED.into_response();
+    }
+    if message["params"]["name"] == "run_cell" {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    ([("mcp-session-id", "session")], axum::Json(json!({"jsonrpc": "2.0", "id": message["id"], "result": {}}))).into_response()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_running_cell_that_started_the_server_does_not_hold_back_another_call() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let start = move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
+        listener.set_nonblocking(true)?;
+        let app = axum::Router::new().route("/mcp", axum::routing::post(slow_cell_server));
+        tokio::spawn(async move { axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap() });
+        Ok(())
+    };
+    let mut next = two_first_calls(format!("http://127.0.0.1:{port}/mcp"), start).await;
+    assert_eq!(next().await, json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_waiting_on_a_failed_start_share_its_error_instead_of_starting_again() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let starts = Arc::new(Mutex::new(0));
+    let count = starts.clone();
+    let start = move || {
+        *count.lock().unwrap() += 1;
+        std::thread::sleep(Duration::from_millis(500));
+        Err(std::io::Error::other("no colab-server binary"))
+    };
+    let mut next = two_first_calls(format!("http://127.0.0.1:{port}/mcp"), start).await;
+    for _ in 0..2 {
+        let reply = next().await;
+        assert!(reply["error"]["message"].as_str().unwrap().contains("no colab-server binary"), "{reply}");
+    }
+    assert_eq!(*starts.lock().unwrap(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs a cell for five and a half minutes"]
 async fn run_cell_longer_than_five_quiet_minutes_still_returns_its_output() {
